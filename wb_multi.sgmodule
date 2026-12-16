@@ -12,7 +12,7 @@ wb_multi_auto_afternoon = type=cron,cronexp="{{{cron_afternoon}}}",wake-system=t
 wb_multi_manual = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-立即轮询
 wb_multi_control = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=control,tag=WB多账号-账号管理
 wb_multi_import = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=import,tag=WB多账号-本机导入
-wb_json_file_import = type=http-request,pattern=^http://198\.51\.100\.1(?::80)?(?:/|$),script-path=https://raw.githubusercontent.com/QingC12/Surge/main/wb_json_file_import.js,requires-body=true,max-size=720896,timeout=30,engine=webview,tag=WB本机JSON文件导入
+wb_json_file_import = type=http-request,pattern=^http://198\.51\.100\.1(?::80)?(?:/|$),script-path=https://raw.githubusercontent.com/QingC12/Surge/ebe2150e2b6330e48df09490a199769b74f3d34c/wb_json_file_import.js,requires-body=true,max-size=720896,timeout=30,engine=webview,tag=WB本机JSON文件导入
 wb_multi_panel = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=panel,tag=WB多账号-状态面板
 
 [Rule]
