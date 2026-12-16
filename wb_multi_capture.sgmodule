@@ -3,9 +3,9 @@
 #!author = Minis adaptation based on public WorkBuddy check-in projects
 
 [Script]
-wb_multi_capture_workbuddy = type=http-response,pattern=^https:\/\/(?:[A-Za-z0-9-]+\.)*workbuddy\.cn(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/main/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
-wb_multi_capture_codebuddy = type=http-response,pattern=^https:\/\/(?:[A-Za-z0-9-]+\.)*codebuddy\.cn(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/main/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
-wb_multi_capture_copilot = type=http-response,pattern=^https:\/\/copilot\.tencent\.com(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/main/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
+wb_multi_capture_workbuddy = type=http-response,pattern=^https:\/\/(?:[A-Za-z0-9-]+\.)*workbuddy\.cn(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
+wb_multi_capture_codebuddy = type=http-response,pattern=^https:\/\/(?:[A-Za-z0-9-]+\.)*codebuddy\.cn(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
+wb_multi_capture_copilot = type=http-response,pattern=^https:\/\/copilot\.tencent\.com(?::443)?(?:/.*)?$,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,requires-body=true,max-size=524288,timeout=10,argument=capture,tag=WB多账号-临时捕获
 
 [MITM]
 hostname = %APPEND% workbuddy.cn, *.workbuddy.cn, codebuddy.cn, *.codebuddy.cn, copilot.tencent.com
