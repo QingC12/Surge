@@ -1,5 +1,5 @@
 #!name = WorkBuddy Multi Check-in (local)
-#!desc = 本机多账号签到；Safari网页登录可尝试另开临时捕获模块；每天两次尝试，串行执行时每账号每日最多尝试一条真实对话。
+#!desc = 本机多账号签到；可在 Safari 选择 JSON 文件导入；Safari 登录捕获仍需另启临时模块；每天两次尝试。
 #!author = Minis adaptation based on public WorkBuddy check-in projects
 #!arguments=cron_morning:0 5 * * *,cron_afternoon:0 13 * * *
 #!arguments-desc=设备本地时间：默认 05:00、13:00 各运行一轮；cron_morning 与 cron_afternoon 可分别编辑。iOS 调度不保证精确执行。
@@ -12,7 +12,12 @@ wb_multi_auto_afternoon = type=cron,cronexp="{{{cron_afternoon}}}",wake-system=t
 wb_multi_manual = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-立即轮询
 wb_multi_control = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=control,tag=WB多账号-账号管理
 wb_multi_import = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=import,tag=WB多账号-本机导入
+wb_json_file_import = type=http-request,pattern=^http://198\.51\.100\.1(?::80)?(?:/|$),script-path=https://raw.githubusercontent.com/QingC12/Surge/main/wb_json_file_import.js,requires-body=true,max-size=720896,timeout=30,engine=webview,tag=WB本机JSON文件导入
 wb_multi_panel = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/b27484aa2f158313a5714dda9f87cb2be6f7c761/wb_multi.js,timeout=20,argument=panel,tag=WB多账号-状态面板
+
+[Rule]
+# HTTP handler returns the local page before rule matching. If it is disabled or fails, reject this TEST-NET address.
+IP-CIDR,198.51.100.1/32,REJECT,no-resolve
 
 [Panel]
 WB多账号 = title="WorkBuddy 多账号",content="只读本机状态；点击仅刷新显示。执行任务请运行立即轮询脚本。",style=info,script-name=wb_multi_panel,update-interval=300
