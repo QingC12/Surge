@@ -3,14 +3,14 @@
  * Account vault and orchestration inspired by public WorkBuddy check-in projects;
  * no WorkBuddy client files are read or modified.
  *
- * This script only stores credentials in Surge persistentStore, refreshes tokens,
- * performs daily check-in, optionally sends one real chat per account/day to try
- * to advance Growth Center active streak, and reads streak reward status.
+ * This script only stores credentials and status snapshots in Surge persistentStore,
+ * refreshes tokens, queries check-in / current credits, and runs the configured tasks.
+ * The generic panel reads only the local cached snapshot; opening it performs no requests.
  * It never calls redeem, lottery, blindbox, makeup, or travel endpoints.
  */
 'use strict';
 
-const VERSION = '0.2.0-beta.1';
+const VERSION = '0.2.0-beta.2';
 const STORE_KEY = 'wbm.accounts.v1';
 const LOCK_KEY = 'wbm.runlock.v1';
 const CURSOR_KEY = 'wbm.cursor.v1';
@@ -266,6 +266,92 @@ async function getCheckinStatus(rec) {
   if (d.active !== false && ![true, false, 0, 1].includes(d.today_checked_in)) throw new Error('签到状态字段未知；未尝试领取');
   return d;
 }
+function creditResourceBody(now) {
+  const begin = new Date(now.getTime()), end = new Date(now.getTime());
+  end.setFullYear(end.getFullYear() + 101);
+  const format = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' +
+    String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+  return { PageNumber: 1, PageSize: 100, ProductCode: 'p_tcaca', Status: [0, 3],
+    PackageEndTimeRangeBegin: format(begin), PackageEndTimeRangeEnd: format(end) };
+}
+function extractCreditAccounts(payload, allowEmpty) {
+  if (!payload || payload.code != null && payload.code !== 0 && payload.code !== '0') throw new Error('积分查询业务状态异常');
+  const d = payload.data || {};
+  const resource = (d.Response && d.Response.Data) || (d.data && d.data.Response && d.data.Response.Data) ||
+    (d.data && d.data.data && d.data.data.Response && d.data.data.Response.Data) || null;
+  const accounts = (resource && Array.isArray(resource.Accounts) ? resource.Accounts : null) ||
+    (Array.isArray(d.accounts) ? d.accounts : null) || (d.data && Array.isArray(d.data.accounts) ? d.data.accounts : null);
+  if (!Array.isArray(accounts) || (!allowEmpty && !accounts.length)) throw new Error('积分余额数据为空');
+  return accounts;
+}
+function sumCreditAccounts(accounts) {
+  let total = 0;
+  for (const account of accounts) {
+    if (!account || typeof account !== 'object' || Array.isArray(account)) throw new Error('积分余额字段未知');
+    const candidates = [account.CycleCapacityRemainPrecise, account.CycleCapacityRemain,
+      account.CapacityRemainPrecise, account.CapacityRemain];
+    let value = null;
+    for (const candidate of candidates) {
+      if (candidate === null || candidate === undefined || typeof candidate === 'boolean') continue;
+      const text = String(candidate).trim();
+      if (!text) continue;
+      const n = Number(text);
+      if (Number.isFinite(n) && n >= 0) { value = n; break; }
+    }
+    if (value === null) throw new Error('积分余额字段未知');
+    total += value;
+  }
+  if (!Number.isFinite(total)) throw new Error('积分余额字段未知');
+  return Number(total.toFixed(2));
+}
+function parseCreditBalance(payload) {
+  const accounts = extractCreditAccounts(payload, false);
+  return { credits: sumCreditAccounts(accounts), count: accounts.length };
+}
+async function getCreditBalance(rec) {
+  const headers = apiHeaders(rec, rec.accessToken);
+  headers['x-client-platform'] = 'web';
+  headers.Referer = BASE + '/profile/plans-usage';
+  const base = creditResourceBody(new Date()), pageSize = base.PageSize, maxPages = 20;
+  let total = 0, count = 0;
+  const seenFullPages = Object.create(null);
+  for (let page = 1; page <= maxPages; page++) {
+    const body = Object.assign({}, base, { PageNumber: page });
+    const r = await http('POST', BASE + '/v2/billing/meter/get-user-resource', headers, body, 18);
+    if (r.error || r.status < 200 || r.status >= 300) throw new Error('积分余额查询 HTTP ' + (r.status || 'network'));
+    const accounts = extractCreditAccounts(jsonBody(r), true);
+    if (!accounts.length) {
+      if (!count) throw new Error('积分余额数据为空');
+      return { credits: Number(total.toFixed(2)), count: count };
+    }
+    if (accounts.length > pageSize) throw new Error('积分分页返回数量异常；合计不完整');
+    if (accounts.length === pageSize) {
+      const signature = JSON.stringify(accounts);
+      if (seenFullPages[signature]) throw new Error('积分分页重复；合计不完整');
+      seenFullPages[signature] = true;
+    }
+    total += sumCreditAccounts(accounts);
+    count += accounts.length;
+    if (accounts.length < pageSize) return { credits: Number(total.toFixed(2)), count: count };
+  }
+  throw new Error('积分分页超过安全上限；合计不完整');
+}
+function displayCredits(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
+  return value.toFixed(2).replace(/\.?0+$/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+function validDayCount(value) {
+  if (typeof value !== 'number' && typeof value !== 'string' || String(value).trim() === '') return null;
+  const days = Number(value);
+  return Number.isSafeInteger(days) && days >= 0 ? days : null;
+}
+function panelTime(value) {
+  const time = Number(value);
+  if (!Number.isFinite(time) || time <= 0) return '—';
+  const d = new Date(time), pad = n => String(n).padStart(2, '0');
+  return pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
 async function doCheckin(rec, state) {
   if (state.active === false) return '活动未开放';
   if (state.today_checked_in === true || state.today_checked_in === 1) return '今日已签到';
@@ -280,7 +366,16 @@ async function doCheckin(rec, state) {
     throw new Error('签到请求失败 HTTP ' + (r.status || 'network') + ' ' + safeText(r.error));
   }
   const p = jsonBody(r);
-  if (apiOK(p)) return '签到成功' + (p.data && p.data.credit != null ? ' +' + p.data.credit : '') + (p.data && p.data.credit_delayed === true ? '（积分待入账）' : '');
+  if (apiOK(p)) {
+    const rawCredit = p.data && p.data.credit;
+    const reward = typeof rawCredit === 'number' ? rawCredit : (typeof rawCredit === 'string' && rawCredit.trim() ? Number(rawCredit) : NaN);
+    if (Number.isFinite(reward) && reward >= 0) {
+      rec.lastCheckinCredit = reward;
+      rec.lastCheckinCreditAt = Date.now();
+      rec.lastCheckinCreditPending = p.data.credit_delayed === true;
+    }
+    return '签到成功' + (rawCredit != null ? ' +' + rawCredit : '') + (p.data && p.data.credit_delayed === true ? '（积分待入账）' : '');
+  }
   // Nonzero codes/messages never prove a check-in: verify the status instead.
   // Check state before treating a nonzero response as failure.
   try {
@@ -304,7 +399,7 @@ function heatmapScore(data) {
   return null;
 }
 async function getHeatmap(rec) {
-  const r = await http('GET', BASE + '/v2/activity/growth/heatmap', apiHeaders(rec, rec.accessToken), null, 25);
+  const r = await http('GET', BASE + '/activity/growth/heatmap', apiHeaders(rec, rec.accessToken), null, 25);
   if (r.error || r.status < 200 || r.status >= 300) throw new Error('热力图查询 HTTP ' + (r.status || 'network'));
   const p = jsonBody(r);
   if (!apiOK(p)) throw new Error('热力图业务查询失败');
@@ -369,14 +464,41 @@ async function growthActivity(rec) {
   return '真实对话已发送，热力图尚未确认' + (chat.messageId ? '（已收到会话回执）' : '');
 }
 async function readStreakRewards(rec) {
-  const r = await http('GET', BASE + '/v2/activity/growth/streak', apiHeaders(rec, rec.accessToken), null, 25);
-  if (r.error || r.status < 200 || r.status >= 300) return '奖励状态暂不可读';
+  const r = await http('GET', BASE + '/activity/growth/streak', apiHeaders(rec, rec.accessToken), null, 25);
+  if (r.error || r.status < 200 || r.status >= 300) {
+    rec.growthQueryFailed = true;
+    rec.growthRewardsQueryFailed = true;
+    return '成长连签与奖励暂不可读';
+  }
   const p = jsonBody(r), d = p.data || {}, streak = d.streak || {}, rs = d.redemption_status || {};
-  if (!apiOK(p)) return '奖励状态暂不可读';
-  rec.growthDays = Number(streak.days || 0);
-  const available = ['7d', '14d', '28d'].filter(t => rs['tier_' + t + '_status'] === 'available');
+  if (!apiOK(p)) {
+    rec.growthQueryFailed = true;
+    rec.growthRewardsQueryFailed = true;
+    return '成长连签与奖励暂不可读';
+  }
+  const days = validDayCount(streak.days);
+  if (days === null) {
+    rec.growthQueryFailed = true;
+    rec.growthRewardsQueryFailed = true;
+    return '成长连签数据未知；奖励状态不可确认';
+  }
+  rec.growthQueryFailed = false;
+  rec.growthDays = days;
+  rec.growthFetchedAt = Date.now();
+  const tiers = ['7d', '14d', '28d'];
+  const knownStatuses = ['available', 'claimable', 'completed', 'unlocked', 'locked', 'claimed', 'redeemed', 'unavailable', 'not_available'];
+  const rewardsKnown = !!rs && typeof rs === 'object' && !Array.isArray(rs) &&
+    tiers.every(t => typeof rs['tier_' + t + '_status'] === 'string' && knownStatuses.includes(rs['tier_' + t + '_status']));
+  if (!rewardsKnown) {
+    rec.growthRewardsQueryFailed = true;
+    return '成长活跃连签 ' + days + ' 天；奖励状态未知';
+  }
+  const available = tiers.filter(t => rs['tier_' + t + '_status'] === 'available');
+  rec.growthRewardsKnown = true;
   rec.availableRewards = available;
-  return '成长活跃连签 ' + (streak.days == null ? '?' : streak.days) + ' 天' +
+  rec.growthRewardsQueryFailed = false;
+  rec.growthRewardsFetchedAt = Date.now();
+  return '成长活跃连签 ' + days + ' 天' +
     (available.length ? '；可手动领取 ' + available.join('/') : '；暂无可手动领取奖励');
 }
 function saveAccountRecord(rec) {
@@ -393,20 +515,55 @@ async function runOneAccount(rec) {
   try {
     await refreshAccount(rec); // Persist rotated RT immediately before any other API call.
     refreshed = true;
-    const status = await getCheckinStatus(rec);
-    const checkin = await doCheckin(rec, status);
+    let status;
+    try { status = await getCheckinStatus(rec); }
+    catch (e) { rec.checkinQueryFailed = true; throw e; }
+    rec.checkinQueryFailed = false;
+    rec.checkinClaimFailed = false;
+    // Save the freshly-read pre-claim state first so a later claim error cannot leave an old success displayed.
+    rec.checkinDate = beijingDate();
+    rec.checkinStatus = status.today_checked_in === true || status.today_checked_in === 1 ? '今日已签到'
+      : status.active === false ? '活动未开放' : '今日未签到';
+    let checkin;
+    try { checkin = await doCheckin(rec, status); }
+    catch (e) { rec.checkinClaimFailed = true; throw e; }
+    rec.checkinStatus = checkin;
     rows.push(checkin);
     try {
       const latest = await getCheckinStatus(rec);
-      rec.checkinDays = latest.streak_days == null ? null : latest.streak_days;
-      if (rec.checkinDays != null) rows.push('普通签到连签 ' + rec.checkinDays + ' 天');
-    } catch (_) { /* The preceding confirmed outcome is retained; this query is display only. */ }
+      const days = validDayCount(latest.streak_days);
+      if (days !== null) {
+        rec.checkinDays = days;
+        rec.checkinFetchedAt = Date.now();
+        rec.checkinStreakQueryFailed = false;
+      } else rec.checkinStreakQueryFailed = true;
+      rec.checkinQueryFailed = false;
+      if (days !== null) rows.push('普通签到连签 ' + days + ' 天');
+    } catch (_) {
+      rec.checkinStreakQueryFailed = true;
+      /* The preceding confirmed outcome is retained; this query is display only. */
+    }
+    try {
+      const balance = await getCreditBalance(rec);
+      rec.credits = balance.credits;
+      rec.creditUnlimited = false;
+      rec.creditsFetchedAt = Date.now();
+      rec.creditQueryAttemptAt = rec.creditsFetchedAt;
+      rec.creditFetchFailed = false;
+    } catch (_) {
+      rec.creditQueryAttemptAt = Date.now();
+      rec.creditFetchFailed = true;
+    }
     let active = '';
     try { active = await growthActivity(rec); }
     catch (e) { active = '成长活跃对话失败：' + safeText(e && e.message); }
     rows.push(active);
     try { rows.push(await readStreakRewards(rec)); }
-    catch (e) { rows.push('奖励状态查询失败：' + safeText(e && e.message)); }
+    catch (e) {
+      rec.growthQueryFailed = true;
+      rec.growthRewardsQueryFailed = true;
+      rows.push('奖励状态查询失败：' + safeText(e && e.message));
+    }
     rec.lastRunAt = Date.now();
     rec.lastResult = rows.join('；');
     rec.state = 'ready';
@@ -463,15 +620,149 @@ async function runAll() {
     runOwner = '';
   }
 }
+async function refreshPanelData() {
+  if (activeLock()) {
+    const msg = '另一个账号任务正在运行；本次只读刷新跳过。';
+    notify('WorkBuddy 状态刷新', msg);
+    return msg;
+  }
+  const now = Date.now(), owner = requestId();
+  if (!storeWrite(JSON.stringify({ owner: owner, started: now }), LOCK_KEY)) throw new Error('无法保存运行锁，未执行状态刷新');
+  runOwner = owner;
+  try {
+    await new Promise(resolve => setTimeout(resolve, 250 + Math.floor(Math.random() * 250)));
+    if (lockOwner() !== owner) throw new Error('运行锁竞争，状态刷新已放弃');
+    const accounts = loadAccounts().sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+    if (!accounts.length) { notify('WorkBuddy 状态刷新', '账号池为空。'); return '账号池为空。'; }
+    const n = accounts.length;
+    const storedCursor = Number(storeRead(CURSOR_KEY) || 0);
+    const start = Number.isFinite(storedCursor) && storedCursor >= 0 ? Math.floor(storedCursor) % n : 0;
+    const limit = Math.min(n, MAX_PER_RUN), results = [];
+    for (let i = 0; i < limit; i++) {
+      if (Date.now() - now > RUN_BUDGET_MS || lockOwner() !== owner) break;
+      const index = (start + i) % n, rec = accounts[index];
+      if (!storeWrite(String((index + 1) % n), CURSOR_KEY)) throw new Error('状态刷新游标保存失败，已停止');
+      try {
+        const status = await getCheckinStatus(rec);
+        rec.checkinDate = beijingDate();
+        rec.checkinStatus = status.today_checked_in === true || status.today_checked_in === 1 ? '今日已签到'
+          : status.active === false ? '活动未开放' : '今日未签到';
+        rec.checkinClaimFailed = false;
+        const days = validDayCount(status.streak_days);
+        if (days !== null) {
+          rec.checkinDays = days;
+          rec.checkinFetchedAt = Date.now();
+          rec.checkinStreakQueryFailed = false;
+        } else rec.checkinStreakQueryFailed = true;
+        rec.checkinQueryFailed = false;
+      } catch (_) {
+        rec.checkinQueryFailed = true;
+        rec.checkinStreakQueryFailed = true;
+      }
+      try {
+        const balance = await getCreditBalance(rec);
+        rec.credits = balance.credits;
+        rec.creditUnlimited = false;
+        rec.creditsFetchedAt = Date.now();
+        rec.creditQueryAttemptAt = rec.creditsFetchedAt;
+        rec.creditFetchFailed = false;
+      } catch (_) {
+        rec.creditQueryAttemptAt = Date.now();
+        rec.creditFetchFailed = true;
+      }
+      try { await readStreakRewards(rec); }
+      catch (_) {
+        rec.growthQueryFailed = true;
+        rec.growthRewardsQueryFailed = true;
+      }
+      rec.statusReadAt = Date.now();
+      rec.statusReadFailed = rec.checkinQueryFailed === true && rec.creditFetchFailed === true && rec.growthQueryFailed === true;
+      if (!saveAccountRecord(rec)) throw new Error('状态刷新结果写入失败');
+      results.push(displayName(rec) + '：' + (rec.statusReadFailed ? '查询暂不可用' : '状态已更新'));
+    }
+    const tail = limit < n ? '\n本轮只读刷新 ' + limit + '/' + n + ' 个账号；再次运行以刷新后续账号。' : '';
+    const body = (results.join('\n') + tail).slice(0, 3500);
+    notify('WorkBuddy 状态刷新完成', body);
+    return body;
+  } finally {
+    if (lockOwner() === owner) storeWrite(null, LOCK_KEY);
+    runOwner = '';
+  }
+}
 function panelResult() {
   const rows = loadAccounts();
-  if (!rows.length) return { title: 'WorkBuddy 多账号', content: '暂无账号。临时启用捕获后，在 Safari 登录 WorkBuddy 网页。', style: 'info', icon: 'person.2' };
+  if (!rows.length) return { title: 'WorkBuddy 多账号', content: '暂无账号\n请先通过本机导入或登录捕获添加账号。', style: 'info', icon: 'person.2' };
   rows.sort((a, b) => displayName(a).localeCompare(displayName(b)));
-  const lines = rows.map((r, i) => {
-    const last = r.lastResult ? safeText(r.lastResult) : '尚未运行';
-    return (i + 1) + '. ' + displayName(r) + ' [id=*' + String(r.uid).slice(-6) + '] · ' + last;
-  });
-  return { title: 'WorkBuddy 多账号 (' + rows.length + ')', content: lines.join('\n').slice(0, 3500), style: 'info', icon: 'person.2' };
+  const today = beijingDate();
+  const checked = rows.filter(r => r.checkinDate === today && r.checkinQueryFailed !== true && /^(今日已签到|签到成功)/.test(String(r.checkinStatus || ''))).length;
+  const errors = rows.filter(r => r.state === 'error' || r.statusReadFailed === true).length;
+  const firstRun = rows.filter(r => !Number(r.lastRunAt || 0)).length;
+  const balanceRows = rows.filter(r => r.creditUnlimited === true || typeof r.credits === 'number' && Number.isFinite(r.credits) && r.credits >= 0);
+  const freshBalanceRows = balanceRows.filter(r => r.creditFetchFailed !== true);
+  const staleBalanceCount = balanceRows.length - freshBalanceRows.length;
+  const finiteBalances = balanceRows.filter(r => r.creditUnlimited !== true);
+  const sum = finiteBalances.reduce((total, r) => total + r.credits, 0);
+  const balanceSummary = balanceRows.length
+    ? '积分合计（缓存 ' + balanceRows.length + '/' + rows.length + '） ' + displayCredits(sum) +
+      (staleBalanceCount ? ' · 其中 ' + staleBalanceCount + ' 个沿用上次' : '') +
+      (rows.some(r => r.creditUnlimited === true) ? ' · 不限量 ' + rows.filter(r => r.creditUnlimited === true).length + ' 个' : '')
+    : '积分余额  ·  ' + (rows.some(r => r.creditFetchFailed) ? '查询失败，暂无缓存' : '待首次轮询查询');
+  const content = [
+    '📊 今日概览  ·  ' + rows.length + ' 个账号',
+    '签到 ' + checked + '/' + rows.length + '  ·  异常 ' + errors + '  ·  待签到轮询 ' + firstRun,
+    balanceSummary,
+    '🕒 数据缓存  ' + (rows.some(r => r.lastRunAt || r.statusReadAt) ? panelTime(Math.max.apply(null, rows.map(r => Math.max(Number(r.lastRunAt || 0), Number(r.statusReadAt || 0))))) : '待首次轮询') +
+      '  ·  打开此面板只显示缓存，不会发起请求',
+    '━━━━━━━━━━━━━━━━━━━━'
+  ];
+  let shown = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const name = safeText(displayName(r));
+    const uid = String(r.uid || '').slice(-6);
+    const marker = r.state === 'error' ? '🔴' : Number(r.lastRunAt || r.statusReadAt || 0) ? '🟢' : '⚪️';
+    let checkin = '尚未查询';
+    if (r.checkinDate === today) checkin = safeText(r.checkinStatus || '已查询')
+      .replace(/ \+\s*[\d,.]+/g, '').replace(/（积分待入账）/g, '') + (r.checkinClaimFailed ? '（领取失败）' : '') + (r.checkinQueryFailed ? '（沿用上次）' : '');
+    else if (r.checkinQueryFailed) checkin = '暂不可读（保留上次）';
+    else if (r.checkinDate) checkin = '待今日刷新';
+    const checkinStreak = validDayCount(r.checkinDays) !== null
+      ? Number(r.checkinDays) + '天' + (r.checkinStreakQueryFailed ? '（沿用上次）' : '') : '—';
+    const growthStreak = validDayCount(r.growthDays) !== null
+      ? Number(r.growthDays) + '天' : r.growthQueryFailed ? '暂不可读' : '未查询';
+    const rewardCached = r.growthRewardsKnown === true && Number(r.growthRewardsFetchedAt || 0) > 0;
+    const rewardBase = Array.isArray(r.availableRewards) && r.availableRewards.length
+      ? r.availableRewards.map(x => safeText(String(x).replace(/d$/i, '天'))).join('/') + '可领' : '暂无可领';
+    const rewardsText = rewardCached
+      ? r.growthRewardsQueryFailed
+        ? (Array.isArray(r.availableRewards) && r.availableRewards.length ? rewardBase + '（沿用上次，当前未知）' : '上次暂无可领（当前未知）')
+        : rewardBase
+      : r.growthRewardsQueryFailed ? '暂不可读' : '未查询';
+    let credit = r.creditUnlimited === true ? '不限量' : displayCredits(r.credits);
+    if (credit === '—') credit = r.creditFetchFailed ? '查询失败' : '待首次查询';
+    if (r.creditFetchFailed && credit !== '查询失败') credit += '（查询失败，沿用上次）';
+    const creditTime = r.creditsFetchedAt ? ' · 更新 ' + panelTime(r.creditsFetchedAt) : '';
+    const reward = typeof r.lastCheckinCredit === 'number' && Number.isFinite(r.lastCheckinCredit)
+      ? '+' + displayCredits(r.lastCheckinCredit) + (r.lastCheckinCreditPending ? '（待入账）' : '')
+        + (r.lastCheckinCreditAt ? ' · ' + panelTime(r.lastCheckinCreditAt) : '') : '—';
+    const checkinTime = r.checkinFetchedAt ? ' · ' + panelTime(r.checkinFetchedAt) : '';
+    const growthTime = r.growthFetchedAt ? ' · ' + panelTime(r.growthFetchedAt) : '';
+    const growthState = r.growthQueryFailed ? '（沿用上次）' : '';
+    const block = (String(i + 1).padStart(2, '0') + '  ' + marker + ' ' + name + '  ·  *' + uid + '\n' +
+      '    💳 积分余额  ' + credit + creditTime + '\n' +
+      '    ✅ 今日签到  ' + checkin + '  ·  普通连签 ' + checkinStreak + checkinTime + '\n' +
+      '    🎁 最近签到  ' + reward + '\n' +
+      '    🌱 成长连签  ' + growthStreak + growthState + growthTime + '  ·  奖励 ' + rewardsText + '\n' +
+      '    🕒 最近轮询  ' + (r.statusReadAt || r.lastRunAt ? panelTime(r.statusReadAt || r.lastRunAt) : '—') +
+      '  ·  ' + (r.statusReadFailed ? '状态刷新失败' : r.state === 'error' ? '轮询异常 · ' + safeText(r.lastResult || '请检查运行结果')
+        : Number(r.lastRunAt || 0) ? '已完成' : '待执行'));
+    const reserve = rows.length - i - 1 > 0 ? '\n… 还有 ' + (rows.length - i - 1) + ' 个账号' : '';
+    if (content.join('\n').length + block.length + reserve.length + 2 > 3300) break;
+    content.push(block);
+    shown++;
+  }
+  if (shown < rows.length) content.push('… 还有 ' + (rows.length - shown) + ' 个账号未显示');
+  return { title: 'WorkBuddy 账户看板 · ' + rows.length, content: content.join('\n\n').slice(0, 3500), style: 'info', icon: 'person.2' };
 }
 function commandText() {
   try { if (typeof $argument !== 'undefined' && $argument) return String($argument).trim(); } catch (_) {}
@@ -559,6 +850,12 @@ function notifyOnlyMissing() { notify('WorkBuddy 多账号', '未识别运行模
       if (!parameter) throw new Error('请从快捷指令调用本机导入脚本，并把账号 JSON 作为参数传入；不要把令牌写进脚本或模块');
       importAccounts(parameter);
       $done();
+      return;
+    }
+    if (arg === 'refresh') {
+      if (parameter) throw new Error('只读状态刷新不接收额外参数');
+      const result = await refreshPanelData();
+      $done(panelResult());
       return;
     }
     if (arg === 'run' || typeof $script !== 'undefined' && $script && $script.type === 'cron') {
