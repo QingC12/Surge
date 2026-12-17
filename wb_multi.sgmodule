@@ -8,11 +8,11 @@
 # 不含 MITM。API 请求使用 Surge $httpClient，令牌存于本机 persistentStore。
 wb_multi_auto = type=cron,cronexp="{{{cron_morning}}}",wake-system=true,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-早间签到
 wb_multi_auto_afternoon = type=cron,cronexp="{{{cron_afternoon}}}",wake-system=true,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-午间签到
-# 手动入口用 event 且不绑定 event-name：不自动触发，兼容快捷指令“在后台运行定时或事件脚本”。
-wb_multi_manual = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-立即轮询
-wb_multi_refresh = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=180,argument=refresh,tag=WB多账号-只读刷新状态
-wb_multi_control = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=20,argument=control,tag=WB多账号-账号管理
-wb_multi_import = type=event,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=20,argument=import,tag=WB多账号-本机导入
+# 手动入口使用 generic，兼容 Surge 脚本列表、快捷指令和长按运行。
+wb_multi_manual = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=1800,argument=run,tag=WB多账号-立即轮询
+wb_multi_refresh = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=180,argument=refresh,tag=WB多账号-只读刷新状态
+wb_multi_control = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=20,argument=control,tag=WB多账号-账号管理
+wb_multi_import = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=20,argument=import,tag=WB多账号-本机导入
 wb_json_file_import = type=http-request,pattern=^http://198\.51\.100\.1(?::80)?(?:/|$),script-path=https://raw.githubusercontent.com/QingC12/Surge/725a6394de409c14f8b3cbd3caf274f95d36323f/wb_json_file_import.js,requires-body=true,max-size=720896,timeout=30,engine=webview,tag=WB本机JSON文件导入
 wb_multi_panel = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/978df50f6ab347a4c810fae88f586b224924da94/wb_multi.js,timeout=180,argument=panel,tag=WB多账号-状态面板
 

@@ -7,15 +7,15 @@ const source = fs.readFileSync(path.join(__dirname, 'wb_multi.js'), 'utf8');
 const moduleText = fs.readFileSync(process.argv[2] || path.join(__dirname, 'wb_multi.sgmodule'), 'utf8');
 for (const [name, arg] of [['wb_multi_manual', 'run'], ['wb_multi_control', 'control'], ['wb_multi_import', 'import']]) {
   const line = moduleText.split('\n').find(s => s.startsWith(name + ' = '));
-  assert(line && line.includes('type=event,'), name + ' must be a Shortcuts-compatible event entry');
-  assert(!line.includes('event-name='), name + ' must have no automatic event');
+  assert(line && line.includes('type=generic,'), name + ' must be a manually runnable generic entry');
+  assert(!line.includes('event-name='), name + ' must not require an automatic event');
   assert(line.includes('argument=' + arg + ','));
 }
 assert(source.includes("trigger === 'auto-interval'"), 'panel auto-refresh reads current balances');
 assert(moduleText.includes('wb_multi_panel = type=generic,'), 'panel keeps generic type');
 assert(moduleText.includes('wb_multi_panel = type=generic,') && moduleText.includes('timeout=180,argument=panel'), 'panel has time for read-only credit refresh');
 const refreshLine = moduleText.split('\n').find(s => s.startsWith('wb_multi_refresh = '));
-assert(refreshLine && refreshLine.includes('type=event,') && refreshLine.includes('argument=refresh,') && refreshLine.includes('tag=WB多账号-只读刷新状态'), 'read-only status refresh is a separate event');
+assert(refreshLine && refreshLine.includes('type=generic,') && refreshLine.includes('argument=refresh,') && refreshLine.includes('tag=WB多账号-只读刷新状态'), 'read-only status refresh is a manually runnable generic entry');
 assert.strictEqual((moduleText.match(/type=cron,/g) || []).length, 2, 'two existing cron jobs unchanged');
 function jwt(sub, typ) {
   const payload = { sub, typ, iat: 1000, iss: 'https://www.workbuddy.cn/auth/realms/copilot' };
@@ -60,5 +60,5 @@ async function runImport(parameter, existing, lock) {
   }
   const locked = await runImport(JSON.stringify(valid), imported.raw, true);
   assert.strictEqual(locked.raw, imported.raw, 'active run prevents import writes');
-  console.log('PASS: manual event entries, Shortcuts JSON parameter, AT/RT and RT-only import, failure atomicity, lock, no HTTP requests or token output.');
+  console.log('PASS: generic manual entries, Shortcuts JSON parameter, AT/RT and RT-only import, failure atomicity, lock, no HTTP requests or token output.');
 })().catch(e => { console.error(e.message); process.exit(1); });
