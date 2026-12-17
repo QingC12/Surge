@@ -689,6 +689,34 @@ async function refreshPanelData() {
     runOwner = '';
   }
 }
+function panelClock(value) {
+  const time = Number(value);
+  if (!Number.isFinite(time) || time <= 0) return '—';
+  const d = new Date(time), pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function panelName(value) {
+  const text = safeText(value).trim() || '未命名账号';
+  return text.length > 16 ? text.slice(0, 15) + '…' : text;
+}
+function panelCheckinStatus(rec, today) {
+  if (rec.checkinDate === today) {
+    if (rec.checkinClaimFailed) return '领取失败';
+    const raw = safeText(rec.checkinStatus || '已查询');
+    let status = /今日已签到|签到成功/.test(raw) ? '今日已签'
+      : /今日未签到/.test(raw) ? '未签到'
+      : /活动未开放/.test(raw) ? '未开放'
+      : /尚未查询|待今日刷新/.test(raw) ? '待刷新'
+      : /暂不可读/.test(raw) ? '不可读' : raw;
+    return status + (rec.checkinQueryFailed ? '*' : '');
+  }
+  if (rec.checkinQueryFailed) return '不可读';
+  return rec.checkinDate ? '待刷新' : '未查询';
+}
+function panelLatestTime(rec) {
+  return [rec.lastRunAt, rec.statusReadAt, rec.creditsFetchedAt, rec.checkinFetchedAt,
+    rec.growthFetchedAt, rec.lastCheckinCreditAt].reduce((max, value) => Math.max(max, Number(value) || 0), 0);
+}
 function panelResult() {
   const rows = loadAccounts();
   if (!rows.length) return { title: 'WorkBuddy 多账号', content: '暂无账号\n请先通过本机导入或登录捕获添加账号。', style: 'info', icon: 'person.2' };
@@ -701,61 +729,49 @@ function panelResult() {
   const freshBalanceRows = balanceRows.filter(r => r.creditFetchFailed !== true);
   const staleBalanceCount = balanceRows.length - freshBalanceRows.length;
   const finiteBalances = balanceRows.filter(r => r.creditUnlimited !== true);
+  const unlimitedCount = rows.filter(r => r.creditUnlimited === true).length;
   const sum = finiteBalances.reduce((total, r) => total + r.credits, 0);
-  const balanceSummary = balanceRows.length
-    ? '积分合计（缓存 ' + balanceRows.length + '/' + rows.length + '） ' + displayCredits(sum) +
-      (staleBalanceCount ? ' · 其中 ' + staleBalanceCount + ' 个沿用上次' : '') +
-      (rows.some(r => r.creditUnlimited === true) ? ' · 不限量 ' + rows.filter(r => r.creditUnlimited === true).length + ' 个' : '')
-    : '积分余额  ·  ' + (rows.some(r => r.creditFetchFailed) ? '查询失败，暂无缓存' : '待首次轮询查询');
+  const balanceValue = finiteBalances.length ? displayCredits(sum)
+    : unlimitedCount ? '不限量' : rows.some(r => r.creditFetchFailed) ? '查询失败' : '待查询';
+  const balanceSummary = '💰 积分 ' + balanceValue + '｜缓存 ' + balanceRows.length + '/' + rows.length
+    + (staleBalanceCount ? '｜旧缓存 ' + staleBalanceCount : '')
+    + (unlimitedCount && finiteBalances.length ? '｜不限 ' + unlimitedCount : '');
+  const lastUpdated = rows.reduce((max, r) => Math.max(max, panelLatestTime(r)), 0);
+  const hasStale = rows.some(r => r.creditFetchFailed || r.checkinQueryFailed || r.checkinStreakQueryFailed || r.growthQueryFailed || r.growthRewardsQueryFailed);
   const content = [
-    '📊 今日概览  ·  ' + rows.length + ' 个账号',
-    '签到 ' + checked + '/' + rows.length + '  ·  异常 ' + errors + '  ·  待签到轮询 ' + firstRun,
+    '📊 今日概览｜' + rows.length + ' 个账号',
+    '✅ 签到 ' + checked + '/' + rows.length + '｜异常 ' + errors + '｜待轮询 ' + firstRun,
     balanceSummary,
-    '🕒 数据缓存  ' + (rows.some(r => r.lastRunAt || r.statusReadAt) ? panelTime(Math.max.apply(null, rows.map(r => Math.max(Number(r.lastRunAt || 0), Number(r.statusReadAt || 0))))) : '待首次轮询') +
-      '  ·  打开此面板只显示缓存，不会发起请求',
-    '━━━━━━━━━━━━━━━━━━━━'
+    '🕒 最近更新 ' + (lastUpdated ? panelClock(lastUpdated) : '待首次轮询') + (hasStale ? '｜*旧缓存' : '')
   ];
   let shown = 0;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    const name = safeText(displayName(r));
-    const uid = String(r.uid || '').slice(-6);
-    const marker = r.state === 'error' ? '🔴' : Number(r.lastRunAt || r.statusReadAt || 0) ? '🟢' : '⚪️';
-    let checkin = '尚未查询';
-    if (r.checkinDate === today) checkin = safeText(r.checkinStatus || '已查询')
-      .replace(/ \+\s*[\d,.]+/g, '').replace(/（积分待入账）/g, '') + (r.checkinClaimFailed ? '（领取失败）' : '') + (r.checkinQueryFailed ? '（沿用上次）' : '');
-    else if (r.checkinQueryFailed) checkin = '暂不可读（保留上次）';
-    else if (r.checkinDate) checkin = '待今日刷新';
+    const name = panelName(displayName(r));
+    const marker = r.state === 'error' || r.statusReadFailed ? '🔴' : Number(r.lastRunAt || r.statusReadAt || 0) ? '🟢' : '⚪️';
+    const checkin = panelCheckinStatus(r, today);
     const checkinStreak = validDayCount(r.checkinDays) !== null
-      ? Number(r.checkinDays) + '天' + (r.checkinStreakQueryFailed ? '（沿用上次）' : '') : '—';
+      ? Number(r.checkinDays) + '天' + (r.checkinStreakQueryFailed ? '*' : '') : r.checkinStreakQueryFailed ? '未知*' : '—';
     const growthStreak = validDayCount(r.growthDays) !== null
-      ? Number(r.growthDays) + '天' : r.growthQueryFailed ? '暂不可读' : '未查询';
+      ? Number(r.growthDays) + '天' + (r.growthQueryFailed ? '*' : '') : r.growthQueryFailed ? '不可读' : '未查询';
     const rewardCached = r.growthRewardsKnown === true && Number(r.growthRewardsFetchedAt || 0) > 0;
     const rewardBase = Array.isArray(r.availableRewards) && r.availableRewards.length
-      ? r.availableRewards.map(x => safeText(String(x).replace(/d$/i, '天'))).join('/') + '可领' : '暂无可领';
-    const rewardsText = rewardCached
+      ? r.availableRewards.map(x => safeText(String(x).replace(/d$/i, '天'))).join('/') + '可领' : '—';
+    const growthReward = rewardCached
       ? r.growthRewardsQueryFailed
-        ? (Array.isArray(r.availableRewards) && r.availableRewards.length ? rewardBase + '（沿用上次，当前未知）' : '上次暂无可领（当前未知）')
+        ? (rewardBase === '—' ? '未知*' : rewardBase + '*')
         : rewardBase
-      : r.growthRewardsQueryFailed ? '暂不可读' : '未查询';
+      : r.growthRewardsQueryFailed ? '不可读' : '未查询';
     let credit = r.creditUnlimited === true ? '不限量' : displayCredits(r.credits);
-    if (credit === '—') credit = r.creditFetchFailed ? '查询失败' : '待首次查询';
-    if (r.creditFetchFailed && credit !== '查询失败') credit += '（查询失败，沿用上次）';
-    const creditTime = r.creditsFetchedAt ? ' · 更新 ' + panelTime(r.creditsFetchedAt) : '';
-    const reward = typeof r.lastCheckinCredit === 'number' && Number.isFinite(r.lastCheckinCredit)
-      ? '+' + displayCredits(r.lastCheckinCredit) + (r.lastCheckinCreditPending ? '（待入账）' : '')
-        + (r.lastCheckinCreditAt ? ' · ' + panelTime(r.lastCheckinCreditAt) : '') : '—';
-    const checkinTime = r.checkinFetchedAt ? ' · ' + panelTime(r.checkinFetchedAt) : '';
-    const growthTime = r.growthFetchedAt ? ' · ' + panelTime(r.growthFetchedAt) : '';
-    const growthState = r.growthQueryFailed ? '（沿用上次）' : '';
-    const block = (String(i + 1).padStart(2, '0') + '  ' + marker + ' ' + name + '  ·  *' + uid + '\n' +
-      '    💳 积分余额  ' + credit + creditTime + '\n' +
-      '    ✅ 今日签到  ' + checkin + '  ·  普通连签 ' + checkinStreak + checkinTime + '\n' +
-      '    🎁 最近签到  ' + reward + '\n' +
-      '    🌱 成长连签  ' + growthStreak + growthState + growthTime + '  ·  奖励 ' + rewardsText + '\n' +
-      '    🕒 最近轮询  ' + (r.statusReadAt || r.lastRunAt ? panelTime(r.statusReadAt || r.lastRunAt) : '—') +
-      '  ·  ' + (r.statusReadFailed ? '状态刷新失败' : r.state === 'error' ? '轮询异常 · ' + safeText(r.lastResult || '请检查运行结果')
-        : Number(r.lastRunAt || 0) ? '已完成' : '待执行'));
+    if (credit === '—') credit = r.creditFetchFailed ? '查询失败' : '待查询';
+    const recentReward = typeof r.lastCheckinCredit === 'number' && Number.isFinite(r.lastCheckinCredit)
+      ? '+' + displayCredits(r.lastCheckinCredit) + (r.lastCheckinCreditPending ? '待入' : '') : '';
+    const updated = panelClock(panelLatestTime(r));
+    const rewardLine = '   奖励 ' + growthReward + (recentReward ? '｜最近 ' + recentReward : '') + '｜更新 ' + updated;
+    const block = String(i + 1).padStart(2, '0') + ' ' + marker + ' ' + name + '\n' +
+      '   积分 ' + credit + '｜' + checkin + '\n' +
+      '   普通 ' + checkinStreak + '｜成长 ' + growthStreak + '\n' +
+      rewardLine;
     const reserve = rows.length - i - 1 > 0 ? '\n… 还有 ' + (rows.length - i - 1) + ' 个账号' : '';
     if (content.join('\n').length + block.length + reserve.length + 2 > 3300) break;
     content.push(block);
