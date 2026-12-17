@@ -11,7 +11,9 @@ for (const [name, arg] of [['wb_multi_manual', 'run'], ['wb_multi_control', 'con
   assert(!line.includes('event-name='), name + ' must have no automatic event');
   assert(line.includes('argument=' + arg + ','));
 }
+assert(source.includes("trigger === 'auto-interval'"), 'panel auto-refresh reads current balances');
 assert(moduleText.includes('wb_multi_panel = type=generic,'), 'panel keeps generic type');
+assert(moduleText.includes('wb_multi_panel = type=generic,') && moduleText.includes('timeout=180,argument=panel'), 'panel has time for read-only credit refresh');
 const refreshLine = moduleText.split('\n').find(s => s.startsWith('wb_multi_refresh = '));
 assert(refreshLine && refreshLine.includes('type=event,') && refreshLine.includes('argument=refresh,') && refreshLine.includes('tag=WB多账号-只读刷新状态'), 'read-only status refresh is a separate event');
 assert.strictEqual((moduleText.match(/type=cron,/g) || []).length, 2, 'two existing cron jobs unchanged');

@@ -5,12 +5,12 @@
  *
  * This script only stores credentials and status snapshots in Surge persistentStore,
  * refreshes tokens, queries check-in / current credits, and runs the configured tasks.
- * The generic panel reads only the local cached snapshot; opening it performs no requests.
+ * The generic panel refresh reads current credit balances; other panel fields use cached snapshots.
  * It never calls redeem, lottery, blindbox, makeup, or travel endpoints.
  */
 'use strict';
 
-const VERSION = '0.2.0-beta.2';
+const VERSION = '0.2.0-beta.3';
 const STORE_KEY = 'wbm.accounts.v1';
 const LOCK_KEY = 'wbm.runlock.v1';
 const CURSOR_KEY = 'wbm.cursor.v1';
@@ -689,6 +689,47 @@ async function refreshPanelData() {
     runOwner = '';
   }
 }
+function panelAccessFresh(rec) {
+  try {
+    const exp = Number(jwtClaims(rec.accessToken).exp || 0);
+    return exp > Date.now() / 1000 + 60;
+  } catch (_) { return false; }
+}
+async function refreshPanelCredits() {
+  if (activeLock()) return '已有任务运行；本次只读积分刷新跳过。';
+  const now = Date.now(), owner = requestId();
+  if (!storeWrite(JSON.stringify({ owner: owner, started: now }), LOCK_KEY)) throw new Error('无法保存运行锁，未刷新积分');
+  runOwner = owner;
+  try {
+    const accounts = loadAccounts().sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+    const limit = Math.min(accounts.length, MAX_PER_RUN);
+    let updated = 0, failed = 0;
+    for (let i = 0; i < limit; i++) {
+      if (lockOwner() !== owner) throw new Error('运行锁竞争，积分刷新已放弃');
+      const rec = accounts[i];
+      try {
+        if (!panelAccessFresh(rec)) await refreshAccount(rec);
+        const balance = await getCreditBalance(rec);
+        rec.credits = balance.credits;
+        rec.creditUnlimited = false;
+        rec.creditsFetchedAt = Date.now();
+        rec.creditQueryAttemptAt = rec.creditsFetchedAt;
+        rec.creditFetchFailed = false;
+        updated++;
+      } catch (_) {
+        rec.creditQueryAttemptAt = Date.now();
+        rec.creditFetchFailed = true;
+        failed++;
+      }
+      if (!saveAccountRecord(rec)) throw new Error('积分刷新结果写入失败');
+    }
+    const tail = limit < accounts.length ? '；本次刷新 ' + limit + '/' + accounts.length + ' 个账号' : '';
+    return '积分已刷新 ' + updated + '/' + limit + (failed ? '；失败 ' + failed : '') + tail;
+  } finally {
+    if (lockOwner() === owner) storeWrite(null, LOCK_KEY);
+    runOwner = '';
+  }
+}
 function panelClock(value) {
   const time = Number(value);
   if (!Number.isFinite(time) || time <= 0) return '—';
@@ -717,6 +758,14 @@ function panelLatestTime(rec) {
   return [rec.lastRunAt, rec.statusReadAt, rec.creditsFetchedAt, rec.checkinFetchedAt,
     rec.growthFetchedAt, rec.lastCheckinCreditAt].reduce((max, value) => Math.max(max, Number(value) || 0), 0);
 }
+function panelGrowthValue(rec, today) {
+  const days = validDayCount(rec.growthDays);
+  if (rec.growthQueryFailed) return days === null ? '不可读' : Number(days) + '天*';
+  if (days === null) return '未查询';
+  const task = rec.activityDate === today ? '已活跃'
+    : rec.activityAttemptDate === today ? '已尝试' : '待活跃';
+  return Number(days) + '天·' + task;
+}
 function panelResult() {
   const rows = loadAccounts();
   if (!rows.length) return { title: 'WorkBuddy 多账号', content: '暂无账号\n请先通过本机导入或登录捕获添加账号。', style: 'info', icon: 'person.2' };
@@ -726,8 +775,7 @@ function panelResult() {
   const errors = rows.filter(r => r.state === 'error' || r.statusReadFailed === true).length;
   const firstRun = rows.filter(r => !Number(r.lastRunAt || 0)).length;
   const balanceRows = rows.filter(r => r.creditUnlimited === true || typeof r.credits === 'number' && Number.isFinite(r.credits) && r.credits >= 0);
-  const freshBalanceRows = balanceRows.filter(r => r.creditFetchFailed !== true);
-  const staleBalanceCount = balanceRows.length - freshBalanceRows.length;
+  const staleBalanceCount = balanceRows.filter(r => r.creditFetchFailed === true).length;
   const finiteBalances = balanceRows.filter(r => r.creditUnlimited !== true);
   const unlimitedCount = rows.filter(r => r.creditUnlimited === true).length;
   const sum = finiteBalances.reduce((total, r) => total + r.credits, 0);
@@ -736,14 +784,15 @@ function panelResult() {
   const balanceSummary = '💰 积分 ' + balanceValue + '｜缓存 ' + balanceRows.length + '/' + rows.length
     + (staleBalanceCount ? '｜旧缓存 ' + staleBalanceCount : '')
     + (unlimitedCount && finiteBalances.length ? '｜不限 ' + unlimitedCount : '');
-  const lastUpdated = rows.reduce((max, r) => Math.max(max, panelLatestTime(r)), 0);
+  const latestCredit = rows.reduce((max, r) => Math.max(max, Number(r.creditsFetchedAt || r.creditQueryAttemptAt || 0)), 0);
   const hasStale = rows.some(r => r.creditFetchFailed || r.checkinQueryFailed || r.checkinStreakQueryFailed || r.growthQueryFailed || r.growthRewardsQueryFailed);
-  const content = [
+  const header = [
     '📊 今日概览｜' + rows.length + ' 个账号',
     '✅ 签到 ' + checked + '/' + rows.length + '｜异常 ' + errors + '｜待轮询 ' + firstRun,
     balanceSummary,
-    '🕒 最近更新 ' + (lastUpdated ? panelClock(lastUpdated) : '待首次轮询') + (hasStale ? '｜*旧缓存' : '')
+    '🕒 积分更新 ' + (latestCredit ? panelClock(latestCredit) : '待首次查询') + (hasStale ? '｜*旧缓存' : '')
   ];
+  const blocks = [];
   let shown = 0;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
@@ -752,8 +801,7 @@ function panelResult() {
     const checkin = panelCheckinStatus(r, today);
     const checkinStreak = validDayCount(r.checkinDays) !== null
       ? Number(r.checkinDays) + '天' + (r.checkinStreakQueryFailed ? '*' : '') : r.checkinStreakQueryFailed ? '未知*' : '—';
-    const growthStreak = validDayCount(r.growthDays) !== null
-      ? Number(r.growthDays) + '天' + (r.growthQueryFailed ? '*' : '') : r.growthQueryFailed ? '不可读' : '未查询';
+    const growthStreak = panelGrowthValue(r, today);
     const rewardCached = r.growthRewardsKnown === true && Number(r.growthRewardsFetchedAt || 0) > 0;
     const rewardBase = Array.isArray(r.availableRewards) && r.availableRewards.length
       ? r.availableRewards.map(x => safeText(String(x).replace(/d$/i, '天'))).join('/') + '可领' : '—';
@@ -766,19 +814,22 @@ function panelResult() {
     if (credit === '—') credit = r.creditFetchFailed ? '查询失败' : '待查询';
     const recentReward = typeof r.lastCheckinCredit === 'number' && Number.isFinite(r.lastCheckinCredit)
       ? '+' + displayCredits(r.lastCheckinCredit) + (r.lastCheckinCreditPending ? '待入' : '') : '';
-    const updated = panelClock(panelLatestTime(r));
-    const rewardLine = '   奖励 ' + growthReward + (recentReward ? '｜最近 ' + recentReward : '') + '｜更新 ' + updated;
+    const creditTimestamp = Number(r.creditsFetchedAt || r.creditQueryAttemptAt || 0);
+    const updated = creditTimestamp ? panelClock(creditTimestamp) : '未查询';
     const block = String(i + 1).padStart(2, '0') + ' ' + marker + ' ' + name + '\n' +
-      '   积分 ' + credit + '｜' + checkin + '\n' +
-      '   普通 ' + checkinStreak + '｜成长 ' + growthStreak + '\n' +
-      rewardLine;
-    const reserve = rows.length - i - 1 > 0 ? '\n… 还有 ' + (rows.length - i - 1) + ' 个账号' : '';
-    if (content.join('\n').length + block.length + reserve.length + 2 > 3300) break;
-    content.push(block);
+      '积分 ' + credit + '｜' + checkin + '\n' +
+      '普通 ' + checkinStreak + '｜成长 ' + growthStreak + '\n' +
+      '奖励 ' + growthReward + (recentReward ? '｜最近 ' + recentReward : '') + '｜更新 ' + updated;
+    const candidate = header.join('\n') + '\n\n' + blocks.concat([block]).join('\n');
+    const reserve = rows.length - i - 1 > 0 ? '\n\n… 还有 ' + (rows.length - i - 1) + ' 个账号' : '';
+    if ((candidate + reserve).length > 3300) break;
+    blocks.push(block);
     shown++;
   }
-  if (shown < rows.length) content.push('… 还有 ' + (rows.length - shown) + ' 个账号未显示');
-  return { title: 'WorkBuddy 账户看板 · ' + rows.length, content: content.join('\n\n').slice(0, 3500), style: 'info', icon: 'person.2' };
+  let content = header.join('\n');
+  if (blocks.length) content += '\n\n' + blocks.join('\n');
+  if (shown < rows.length) content += '\n\n… 还有 ' + (rows.length - shown) + ' 个账号未显示';
+  return { title: 'WorkBuddy 账户看板 · ' + rows.length, content: content.slice(0, 3500), style: 'info', icon: 'person.2' };
 }
 function commandText() {
   try { if (typeof $argument !== 'undefined' && $argument) return String($argument).trim(); } catch (_) {}
@@ -857,7 +908,10 @@ function notifyOnlyMissing() { notify('WorkBuddy 多账号', '未识别运行模
     const trigger = typeof $trigger !== 'undefined' ? String($trigger) : '';
     const arg = commandText();
     const parameter = trigger === 'intent' ? intentText() : '';
-    if (trigger === 'button' || arg === 'panel' || (typeof $input !== 'undefined' && $input && $input.purpose === 'panel')) {
+    const isPanelTrigger = trigger === 'button' || trigger === 'auto-interval' || arg === 'panel' || (typeof $input !== 'undefined' && $input && $input.purpose === 'panel');
+    if (isPanelTrigger) {
+      try { await refreshPanelCredits(); }
+      catch (e) { console.log('[WBMulti] panel credit refresh: ' + safeText(e && e.message)); }
       const result = panelResult();
       $done(result);
       return;
