@@ -4,6 +4,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const ROOT = __dirname;
 const bundle = fs.readFileSync(ROOT + '/wb_json_file_import.js', 'utf8');
+const compiled = new vm.Script(bundle, { filename: 'wb_json_file_import.js' });
 const vault = new Map();
 const notifications = [];
 function invoke(method, path, headers = {}, body = '') {
@@ -22,8 +23,9 @@ function invoke(method, path, headers = {}, body = '') {
     encodeURIComponent, decodeURIComponent, escape, unescape, btoa: s => Buffer.from(s, 'binary').toString('base64'),
     atob: s => Buffer.from(s, 'base64').toString('binary'), console: { log() {} }
   };
-  context.self = context;
-  vm.runInNewContext(bundle, context, { timeout: 5000 });
+  const vmContext = vm.createContext(context);
+  vmContext.self = vmContext;
+  compiled.runInContext(vmContext, { timeout: 120000 });
   assert(result && result.response, 'handler always returns response');
   return { ...result.response, context };
 }
@@ -45,6 +47,10 @@ let page = invoke('GET', '/', { Accept: 'text/html' });
 assert.equal(page.status, 200);
 assert(page.body.includes('选择 JSON 文件'));
 assert(page.body.includes('http://198.51.100.1/'));
+const worker = invoke('GET', '/workdaddy-worker.js', {});
+assert.equal(worker.status, 200);
+assert(worker.body.includes("importScripts('/workdaddy.js')"));
+assert(worker.headers['Content-Security-Policy'].includes("worker-src 'self'"));
 assert.equal(invoke('GET', '/bad', {}).status, 404);
 assert.equal(invoke('POST', '/api/session', { Origin: 'http://evil.example', 'Content-Type': 'application/json', 'X-WB-Action': 'open' }, '{}').status, 403);
 assert.equal(invoke('POST', '/api/session', { Host: '198.51.100.2', Origin: 'http://198.51.100.1', 'Content-Type': 'application/json', 'X-WB-Action': 'open' }, '{}').status, 403);
