@@ -3,6 +3,7 @@ const vm = require('vm');
 const assert = require('assert');
 const path = require('path');
 const source = fs.readFileSync(path.join(__dirname, 'wb_multi.js'), 'utf8');
+const moduleSource = fs.readFileSync(path.join(__dirname, 'wb_multi.sgmodule'), 'utf8');
 const dataStore = new Map();
 const calls = [];
 let checkedIn = false;
@@ -13,6 +14,8 @@ let creditResult = { status: 200, body: { code: 0, data: { Response: { Data: { A
 ] } } } } };
 let creditPages = null;
 let growthResult = { status: 200, body: { code: 0, data: { streak: { days: 3 }, redemption_status: { tier_7d_status: 'locked', tier_14d_status: 'locked', tier_28d_status: 'locked' } } } };
+let heatmapScoreValue = 0;
+let heatmapResponseStatus = 200;
 let checkinStatusOverride = null;
 const fakeDate = new Date();
 function jwt(payload) {
@@ -41,7 +44,7 @@ function request(method, options, callback) {
   }
   else if (url.endsWith('/growth/heatmap')) {
     const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-    response.body = { code: 0, data: { today, cells: [{ date: today, score: 0 }] } };
+    response = { status: heatmapResponseStatus, body: { code: 0, data: { today, cells: [{ date: today, score: heatmapScoreValue }] } } };
   } else if (url.endsWith('/webchat/conversations')) response.body = { code: 0, data: { conversationId: 'c-test' } };
   else if (url.endsWith('/chat/completions')) response.body = 'data: {"id":"cmb-test","choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n';
   else if (url.endsWith('/activity/growth/streak')) response = growthResult;
@@ -67,6 +70,8 @@ vm.createContext(context);
 vm.runInContext(source, context);
 
 (async () => {
+  assert.match(source, /if \(isPanelTrigger\) \{\s*try \{ await refreshPanelSnapshot\(\);/);
+  assert.match(moduleSource, /WB多账号 = .*update-interval=1(?:,|$)/m, 'panel auto-updates on every entry to the iOS policy-selection view');
   assert.strictEqual(context.jwtClaims(initialAT).sub, 'uid-123456');
   const pair = context.findTokens({ data: { accessToken: initialAT, refreshToken: initialRT } });
   assert.strictEqual(pair.accessToken, initialAT);
@@ -146,19 +151,43 @@ vm.runInContext(source, context);
   assert.match(panel.content, /💰 积分 1,234\.5｜缓存 1\/1/);
   assert.match(panel.content, /01 🟢 alpha/);
   assert.match(panel.content, /积分 1,234\.5｜今日已签/);
-  assert.match(panel.content, /普通 3天｜成长 3天/);
+  assert.match(panel.content, /普通 3天｜成长 3天·已尝试/);
   assert.match(panel.content, /奖励 —｜最近 \+100｜更新 \d{2}:\d{2}/);
   assert.doesNotMatch(panel.content, /积分余额|今日签到|普通连签|成长连签|最近签到|数据缓存|打开此面板/, 'compact labels avoid repeated long rows');
   assert(panel.content.split('\n').every(line => line.length <= 38), 'panel lines stay short enough for Surge');
   assert.doesNotMatch(panel.content, /签到成功 \+100/, 'reward is shown separately, never confused with balance or check-in status');
+  const oneAccountSnapshot = dataStore.get('wbm.accounts.v1');
+  dataStore.set('wbm.accounts.v1', JSON.stringify([
+    { uid: 'uid-one', alias: '01-one', refreshToken: 'x', lastRunAt: 1 },
+    { uid: 'uid-two', alias: '02-two', refreshToken: 'x', lastRunAt: 1 },
+    { uid: 'uid-three', alias: '03-three', refreshToken: 'x', lastRunAt: 1 }
+  ]));
+  const multiPanel = context.panelResult().content;
+  assert.match(multiPanel, /01-one[\s\S]*\n\n02 🟢 02-two[\s\S]*\n\n03 🟢 03-three/, 'account blocks are separated by one blank line');
+  dataStore.set('wbm.accounts.v1', oneAccountSnapshot);
   const callsBeforeLivePanel = calls.length;
-  const livePanelSummary = await context.refreshPanelCredits();
+  const livePanelSummary = await context.refreshPanelSnapshot();
   const livePanelCalls = calls.slice(callsBeforeLivePanel);
-  assert.match(livePanelSummary, /积分已刷新 1\/1/);
+  assert.match(livePanelSummary, /状态已更新/);
   assert.strictEqual(livePanelCalls.filter(x => x.url.endsWith('/get-user-resource')).length, 1, 'panel refresh reads current credit balance');
-  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/checkin-activity-status') || x.url.endsWith('/daily-checkin')), false, 'panel refresh never runs check-in');
-  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/chat/completions') || x.url.endsWith('/webchat/conversations')), false, 'panel refresh never runs growth chat');
-  assert.strictEqual(dataStore.has('wbm.runlock.v1'), false, 'panel credit refresh clears lock');
+  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/checkin-activity-status')), true, 'panel refresh reads current check-in status');
+  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/activity/growth/heatmap')), true, 'panel refresh reads current heatmap');
+  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/activity/growth/streak')), true, 'panel refresh reads current growth streak');
+  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/daily-checkin')), false, 'panel refresh never claims check-in');
+  assert.strictEqual(livePanelCalls.some(x => x.url.endsWith('/chat/completions') || x.url.endsWith('/webchat/conversations')), false, 'panel refresh never sends growth chat');
+  saved = JSON.parse(dataStore.get('wbm.accounts.v1'))[0];
+  assert.strictEqual(saved.activityHeatmapDate, context.beijingDate(), 'panel refresh stores the current heatmap date');
+  assert.strictEqual(saved.activityHeatmapScore, 0, 'panel refresh stores live zero score');
+  assert.match(context.panelResult().content, /成长 3天·已尝试/);
+  heatmapScoreValue = 1;
+  const callsBeforeActivePanel = calls.length;
+  await context.refreshPanelSnapshot();
+  const activePanelCalls = calls.slice(callsBeforeActivePanel);
+  saved = JSON.parse(dataStore.get('wbm.accounts.v1'))[0];
+  assert.strictEqual(saved.activityDate, context.beijingDate(), 'positive heatmap marks today active');
+  assert.match(context.panelResult().content, /成长 3天·已活跃/);
+  assert.strictEqual(activePanelCalls.some(x => x.url.endsWith('/chat/completions') || x.url.endsWith('/daily-checkin')), false, 'positive panel refresh stays read-only');
+  assert.strictEqual(dataStore.has('wbm.runlock.v1'), false, 'panel snapshot refresh clears lock');
   assert.strictEqual(JSON.parse(dataStore.get('wbm.accounts.v1'))[0].credits, 1234.5);
   assert.strictEqual((summary1.match(/签到成功/g) || []).length, 1);
   assert.strictEqual(calls.filter(x => x.url.endsWith('/chat/completions')).length, 1);
@@ -170,7 +199,7 @@ vm.runInContext(source, context);
   await context.runAll();
   assert.strictEqual(calls.filter(x => x.url.endsWith('/chat/completions')).length, 1, 'second daily run does not send another chat');
   assert.strictEqual(calls.filter(x => x.url.endsWith('/daily-checkin')).length, 1, 'already checked-in account is idempotent');
-  assert.strictEqual(calls.filter(x => x.url.endsWith('/get-user-resource')).length, 3, 'balance refresh occurs on each explicit run and panel refresh');
+  assert.strictEqual(calls.filter(x => x.url.endsWith('/get-user-resource')).length, 4, 'run and panel refresh read current balances');
   creditResult = { status: 503, body: { code: 9 } };
   await context.runAll();
   saved = JSON.parse(dataStore.get('wbm.accounts.v1'))[0];
