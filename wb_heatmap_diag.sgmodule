@@ -1,0 +1,6 @@
+#!name = WorkBuddy 热力图只读诊断
+#!desc = 只读查询当天成长热力图字段；仅输出结构和非敏感活跃值，不签到、不聊天、不写账号池。
+#!author = QingC
+
+[Script]
+wb_heatmap_diag = type=generic,script-path=https://raw.githubusercontent.com/QingC12/Surge/2f7ad60a1d9c1dd2de1175b584f12037d2f1d585/wb_heatmap_diag.js,timeout=180,tag=WB成长热力图字段诊断
